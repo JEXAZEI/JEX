@@ -269,6 +269,7 @@ try{
       // then again on every sign-in/out/refresh -- keeps sbAuthToken()'s
       // cache correct without it ever needing to call getSession() itself.
       _authTokenCache={ready:true,token:(session&&session.access_token)||null};
+      if(event==='USER_UPDATED')refreshOwnEmail();
       if(event==='PASSWORD_RECOVERY'){
         _passwordRecoveryActive=true;
         if(session&&session.access_token){try{localStorage.setItem(RECOVERY_TOKEN_KEY,session.access_token);}catch(e){}}
@@ -3423,7 +3424,7 @@ function logout(){
   _realtimeChannels.forEach(ch=>{try{ch.unsubscribe();}catch(e){}});_realtimeChannels=[];_rtJoined=false;
   (DB.users||[]).forEach(u=>{delete u.email;delete u.notification_email;});(DB.pending||[]).forEach(p=>{delete p.email;});
   Object.assign(DB,{activity:[],notifications:[],flags:[],bugReports:[],clientErrors:[],retentionCandidates:[]});
-  UI.userId=null;UI.navTab='market';UI.loginView='select';UI.panelTicker=null;UI.companyPage=null;UI.fundPage=null;UI.tradePage=0;UI.googleAuth=null;destroyCharts();try{localStorage.removeItem(SESSION_KEY);}catch(e){}if(supaAuth)supaAuth.auth.signOut().catch(()=>{});render();}
+  UI.userId=null;UI.pendingEmail=null;UI.navTab='market';UI.loginView='select';UI.panelTicker=null;UI.companyPage=null;UI.fundPage=null;UI.tradePage=0;UI.googleAuth=null;destroyCharts();try{localStorage.removeItem(SESSION_KEY);}catch(e){}if(supaAuth)supaAuth.auth.signOut().catch(()=>{});render();}
 async function changeEmail(uid2,newEmail,pw){
   const u=getUser(uid2);if(!u)return;
   if(!newEmail||!newEmail.includes('@'))return toast('Enter a valid email address');
@@ -3438,25 +3439,67 @@ async function changeEmail(uid2,newEmail,pw){
   toast('✓ Email updated to '+norm_email);render();
 }
 // For migrated (real Supabase Auth) accounts — identity is proven by the live signed-in
-// session, so no current-password confirmation is needed. Updates the real Auth email
-// (what signInWithPassword actually authenticates against) alongside jex_users.email, so
-// the two never drift out of sync with each other.
+// session, so no current-password confirmation is needed.
+//
+// Sign-in uses jex_users.email (rpc_resolve_login_identity, then
+// signInWithPassword with that address). Writing it before Supabase has
+// switched the sign-in email -- which waits for a confirmation click when
+// "Confirm email" is on -- locked the student out until they clicked, and for
+// good if they had mistyped. With email_sync_on_confirm.sql, a trigger on
+// auth.users copies the address into jex_users only once Supabase has
+// actually switched, so this no longer writes it at all. A server without
+// that file (no rpc_email_available) keeps the old write-at-once path.
 async function changeEmailSupa(uid2,newEmail){
   if(!supaAuth)return toast('Not available right now');
   if(!cu()||uid2!==cu().id)return toast('You can only change your own email');
   if(!newEmail||!newEmail.includes('@'))return toast('Enter a valid email address');
   const norm_email=newEmail.trim().toLowerCase();
+  if(norm_email===norm(cu().email))return toast('That is already your email');
+  let syncedByServer=true;
   try{
-    const{error}=await supaAuth.auth.updateUser({email:norm_email},{emailRedirectTo:window.location.origin+window.location.pathname});
+    const free=await sb.rpc('rpc_email_available',{p_email:norm_email});
+    if(free===false)return toast('That email is already in use');
+  }catch(e){
+    const msg=(e&&e.message)||String(e);
+    if(!/PGRST202|Could not find the function|does not exist/i.test(msg))return toast(rpcErrorMessage(e));
+    syncedByServer=false;
+  }
+  let authUser=null;
+  try{
+    const{data,error}=await supaAuth.auth.updateUser({email:norm_email},{emailRedirectTo:window.location.origin+window.location.pathname});
     if(error)return toast('Failed to update email: '+error.message);
+    authUser=data&&data.user;
   }catch(e){return toast('Failed to update email: '+(e.message||e));}
-  // Runs server-side (rpc_change_email_supa) -- operates only on
-  // auth.uid()'s own row (no target id accepted at all), so a spoofed uid2
-  // can no longer overwrite someone else's jex_users.email.
-  try{await sb.rpc('rpc_change_email_supa',{p_new_email:norm_email});}
-  catch(e){return toast(rpcErrorMessage(e));}
-  cu().email=norm_email;
-  toast('✓ Email updated to '+norm_email);render();
+  if(!syncedByServer){
+    // Old server: rpc_change_email_supa operates only on auth.uid()'s own
+    // row (no target id accepted at all).
+    try{await sb.rpc('rpc_change_email_supa',{p_new_email:norm_email});}
+    catch(e){return toast(rpcErrorMessage(e));}
+    cu().email=norm_email;
+    toast('✓ Email updated to '+norm_email);return render();
+  }
+  if(authUser&&norm(authUser.email)===norm_email){
+    // Supabase switched at once (Confirm email off): the trigger has already
+    // copied it into jex_users in the same transaction.
+    cu().email=norm_email;UI.pendingEmail=null;
+    toast('✓ Email updated to '+norm_email);return render();
+  }
+  UI.pendingEmail=norm_email;
+  toast('Check '+norm_email+' for a confirmation link (and your current inbox too, if asked). Until you click it, keep signing in with '+cu().email+'.');
+  render();
+}
+// The confirmation link lands back here signed in; Supabase reports the
+// switch as USER_UPDATED. Re-read the student's own address so settings shows
+// what the trigger wrote, without a reload.
+async function refreshOwnEmail(){
+  if(!UI.userId)return;
+  const info=await safeRpc('rpc_get_own_contact_info');
+  const self=DB.users.find(u=>u.id===UI.userId);
+  if(info&&self){
+    self.email=info.email;self.notification_email=info.notification_email;
+    if(UI.pendingEmail&&norm(info.email)===norm(UI.pendingEmail))UI.pendingEmail=null;
+    render();
+  }
 }
 async function changePw(uid2,cur,nw2,conf){const u=getUser(uid2);if(!u)return;
   if(!nw2||nw2.length<6)return toast('Minimum 6 characters required');if(nw2!==conf)return toast('Passwords do not match');
@@ -5140,6 +5183,24 @@ async function placeLimitOrder(ticker,side,qty,limitPrice,fundId){
   let r;
   try{r=await sb.rpc('rpc_place_limit_order',{p_ticker:ticker,p_side:side,p_qty:qty,p_limit_price:limitPrice,p_order_type:orderType,p_iceberg_visible:icebergQty,p_fund_id:fundId||null});}
   catch(e){return toast(rpcErrorMessage(e));}
+  // Fill-or-kill is settled by the server in one transaction once
+  // fok_all_or_nothing.sql has run: it answers 'killed' (nothing was saved and
+  // nothing traded) or 'filled' (every fill already made, listed in the
+  // answer). The browser only reflects it. A server without that file answers
+  // as before, with no such status, and falls through to the old loop below.
+  if(r&&r.status==='killed'){
+    toast('Fill-or-kill: only '+(r.available||0)+' of '+qty+'×'+ticker+' could be filled at '+fmt(limitPrice)
+      +' right now, so nothing was traded.');
+    return render();
+  }
+  if(r&&r.status==='filled'&&r.order){
+    (r.matches||[]).forEach(m=>applyLimitMatchResult(m));
+    upsertById(DB.limitOrders,r.order);
+    if(r.pool&&r.pool.filled)applyLimitPoolFillResult(r.order.id,r.pool);
+    afterServerEvent();
+    toast('Limit order fully filled!');
+    return render();
+  }
   r.order=upsertById(DB.limitOrders,r.order);
   if(r.status==='after_hours'){
     toast('After-hours order queued: '+qty+'×'+ticker+' @ '+fmt(limitPrice)+' — activates when session opens');
@@ -9217,6 +9278,7 @@ function renderSettings(){
     :isMigratedLocal?`
     <div class="section-title" style="font-size:13px;margin-bottom:8px">Change email address</div>
     <div class="frow"><label class="flabel">New email address</label><input type="email" id="new-email" placeholder="${u.email}" autocomplete="email"></div>
+    ${UI.pendingEmail?`<div class="ibox ibox-blue" style="margin-bottom:10px">Waiting for you to confirm <strong>${esc(UI.pendingEmail)}</strong>. Until you click the link we emailed, keep signing in with your current address.</div>`:''}
     <button class="btn btn-primary" onclick="changeEmailSupa('${u.id}',get('new-email')?.value)">Update email</button>`
     :`
     <div class="section-title" style="font-size:13px;margin-bottom:8px">Change email address</div>
