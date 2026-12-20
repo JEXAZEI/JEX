@@ -36,7 +36,7 @@ Send only these when asked for "the SQL". Remove a file from this list once
 its result has come back green. `preflight.sql` is read-only and is run before
 each class, so it is never on this list.
 
-- `fok_all_or_nothing.sql`
+- `email_sync_on_confirm.sql`
 
 ## Order
 
@@ -79,6 +79,7 @@ They are listed in the order they were applied. Two of them care:
 | `buyback_self_dealing.sql` | A founder could post one share at $4,999 and buy it back on the company's behalf — $4,999 out of the company and into the founder, the owner never involved. And a buyback filled asks above the price band and set the price to them: one share at $1,000 made a $30 stock $1,000. Buybacks now buy only from outsiders, inside the band. |
 | `bug_hunt_round_three.sql` | Five small ones. "Capital raised" summed only the newest 200 trades exchange-wide (new `rpc_capital_raised`). "vs Start" measured every student against the session setting even when approved with a different amount (new `jex_users.starting_cash`, filled by a trigger and backfilled from the registration log). Officers had no way to remove a company's news or vote (three new officer-only functions). `rpc_get_company_team_contacts`, `rpc_get_leadership_contacts` and `rpc_pay_dividend` get a fixed search_path. `rpc_cast_vote` reads a deadline by the same ISO rule as the sweep. |
 | `fok_all_or_nothing.sql` | A fill-or-kill order could partly fill: the browser matched it one pair at a time, each committed, then cancelled the rest. 30 shares of buyers and a FOK sell of 50 sold 30. A tab closed mid-way, or a FOK placed after hours, left it resting like a GTC order. Now settled inside `rpc_place_limit_order` in one transaction: counted first, filled, and rolled back whole if it comes up short. Refused outside the session. |
+| `email_sync_on_confirm.sql` | Changing an email wrote the new address into `jex_users` at once, while Supabase (with Confirm email on) kept the old one until the link was clicked. Sign-in uses `jex_users.email`, so the student could not sign in at all in between, or ever after a typo. A trigger on `auth.users` now copies the address only once Supabase has switched; new `rpc_email_available` checks it up front; `rpc_change_email_supa` is closed to the browser; accounts already out of step are re-synced. |
 
 ### Not a migration
 
