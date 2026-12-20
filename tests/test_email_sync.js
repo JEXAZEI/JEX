@@ -75,7 +75,12 @@ const reset=m=>{mode=m;toasts=[];calls=[];authCalls=0;ME.email='old@x.com';UI.pe
   await changeEmailSupa('u1','OLD@x.com');
   check('the current address is not "changed" to itself', authCalls===0, String(authCalls));
 
-  check('USER_UPDATED refreshes the address', /event==='USER_UPDATED'\)refreshOwnEmail\(\)/.test(src));
+  check('USER_UPDATED refreshes the address', /event==='USER_UPDATED'\|\|/.test(src) && /\)\)\)refreshOwnEmail\(\)/.test(src));
+  // Round six: a link confirmed in another tab, or in the mail app, must not
+  // leave the "waiting for you to confirm" note up in this one.
+  check('a confirmation in another tab refreshes a waiting address', /UI\.pendingEmail&&\(event==='SIGNED_IN'\|\|event==='TOKEN_REFRESHED'\)/.test(src));
+  check('coming back to the tab refreshes a waiting address', /visibilityState==='visible'\)\{[^}]*if\(UI\.pendingEmail\)refreshOwnEmail\(\)/.test(src));
+  check('the email placeholder is escaped', !/placeholder="\$\{u\.email\}"/.test(src));
   check('signing out forgets a waiting address', /UI\.userId=null;UI\.pendingEmail=null;/.test(src));
 
   const sql=fs.readFileSync(path.join(__dirname,'..','sql','email_sync_on_confirm.sql'),'utf8');
