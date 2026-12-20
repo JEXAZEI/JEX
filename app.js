@@ -269,7 +269,11 @@ try{
       // then again on every sign-in/out/refresh -- keeps sbAuthToken()'s
       // cache correct without it ever needing to call getSession() itself.
       _authTokenCache={ready:true,token:(session&&session.access_token)||null};
-      if(event==='USER_UPDATED')refreshOwnEmail();
+      // USER_UPDATED is this tab's own updateUser. A confirmation link opened
+      // in another tab reaches this one as that tab's SIGNED_IN (supabase-js
+      // relays auth events between tabs), so a pending change re-reads then
+      // too, or the "waiting for you to confirm" note outlived the click.
+      if(event==='USER_UPDATED'||(UI.pendingEmail&&(event==='SIGNED_IN'||event==='TOKEN_REFRESHED')))refreshOwnEmail();
       if(event==='PASSWORD_RECOVERY'){
         _passwordRecoveryActive=true;
         if(session&&session.access_token){try{localStorage.setItem(RECOVERY_TOKEN_KEY,session.access_token);}catch(e){}}
@@ -2757,7 +2761,7 @@ function applyQueueReads(results,before){
 // independent of whether Realtime's WebSocket push is also working.
 if(typeof document!=='undefined'){
   document.addEventListener('visibilitychange',()=>{
-    if(document.visibilityState==='visible'){_lastRefresh=0;autoRefresh();}
+    if(document.visibilityState==='visible'){_lastRefresh=0;autoRefresh();if(UI.pendingEmail)refreshOwnEmail();}
   });
 }
 
@@ -3495,7 +3499,7 @@ async function changeEmailSupa(uid2,newEmail){
     toast('✓ Email updated to '+norm_email);return render();
   }
   UI.pendingEmail=norm_email;
-  toast('Check '+norm_email+' for a confirmation link (and your current inbox too, if asked). Until you click it, keep signing in with '+cu().email+'.');
+  toast('Check '+norm_email+' for a confirmation link (and your current inbox too, if asked). Until you click it, keep signing in with '+(cu().email||'your current address')+'.');
   render();
 }
 // The confirmation link lands back here signed in; Supabase reports the
@@ -9287,12 +9291,12 @@ function renderSettings(){
     ${emailRestrictedRole?'':isGoogleAccount?`<div class="ibox ibox-blue">This account uses <strong>Google Sign-In</strong>. Your email is managed by Google and can't be changed here — sign in anytime with the "Sign in with Google" button on the login screen.</div>`
     :isMigratedLocal?`
     <div class="section-title" style="font-size:13px;margin-bottom:8px">Change email address</div>
-    <div class="frow"><label class="flabel">New email address</label><input type="email" id="new-email" placeholder="${u.email}" autocomplete="email"></div>
+    <div class="frow"><label class="flabel">New email address</label><input type="email" id="new-email" placeholder="${esc(u.email||'')}" autocomplete="email"></div>
     ${UI.pendingEmail?`<div class="ibox ibox-blue" style="margin-bottom:10px">Waiting for you to confirm <strong>${esc(UI.pendingEmail)}</strong>. Until you click the link we emailed, keep signing in with your current address.</div>`:''}
     <button class="btn btn-primary" onclick="changeEmailSupa('${u.id}',get('new-email')?.value)">Update email</button>`
     :`
     <div class="section-title" style="font-size:13px;margin-bottom:8px">Change email address</div>
-    <div class="frow"><label class="flabel">New email address</label><input type="email" id="new-email" placeholder="${u.email}" autocomplete="email"></div>
+    <div class="frow"><label class="flabel">New email address</label><input type="email" id="new-email" placeholder="${esc(u.email||'')}" autocomplete="email"></div>
     <div class="frow"><label class="flabel">Confirm with password</label><div class="pw-wrap"><input type="password" id="email-confirm-pw" placeholder="Current password"><button type="button" class="pw-eye" onclick="togglePw('email-confirm-pw')" tabindex="-1">👁</button></div></div>
     <button class="btn btn-primary" onclick="changeEmail('${u.id}',get('new-email')?.value,get('email-confirm-pw')?.value)">Update email</button>`}
   </div>`;
