@@ -5140,6 +5140,24 @@ async function placeLimitOrder(ticker,side,qty,limitPrice,fundId){
   let r;
   try{r=await sb.rpc('rpc_place_limit_order',{p_ticker:ticker,p_side:side,p_qty:qty,p_limit_price:limitPrice,p_order_type:orderType,p_iceberg_visible:icebergQty,p_fund_id:fundId||null});}
   catch(e){return toast(rpcErrorMessage(e));}
+  // Fill-or-kill is settled by the server in one transaction once
+  // fok_all_or_nothing.sql has run: it answers 'killed' (nothing was saved and
+  // nothing traded) or 'filled' (every fill already made, listed in the
+  // answer). The browser only reflects it. A server without that file answers
+  // as before, with no such status, and falls through to the old loop below.
+  if(r&&r.status==='killed'){
+    toast('Fill-or-kill: only '+(r.available||0)+' of '+qty+'×'+ticker+' could be filled at '+fmt(limitPrice)
+      +' right now, so nothing was traded.');
+    return render();
+  }
+  if(r&&r.status==='filled'&&r.order){
+    (r.matches||[]).forEach(m=>applyLimitMatchResult(m));
+    upsertById(DB.limitOrders,r.order);
+    if(r.pool&&r.pool.filled)applyLimitPoolFillResult(r.order.id,r.pool);
+    afterServerEvent();
+    toast('Limit order fully filled!');
+    return render();
+  }
   r.order=upsertById(DB.limitOrders,r.order);
   if(r.status==='after_hours'){
     toast('After-hours order queued: '+qty+'×'+ticker+' @ '+fmt(limitPrice)+' — activates when session opens');
